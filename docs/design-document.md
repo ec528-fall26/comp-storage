@@ -5,10 +5,13 @@ branch. The proposal this implements is [`design-proposal.md`](design-proposal.m
 
 ## Reading and reproduction guide
 
+**Final version:** the API now also fronts the multi-node scheduler; start with
+[part 3, the final system](design-document-final.md).
+
 This document covers the HTTP API, CephFS queue, and single-storage-node worker.
 The multi-node graph scheduler has its own [design and reproduction guide](design-document-multinode.md).
-The API currently runs jobs through the CephFS worker. Integrating it with the graph
-scheduler is future work.
+This API runs jobs through the CephFS worker; the scheduler's API is described in
+[part 3](design-document-final.md).
 
 | Goal | Start here |
 | --- | --- |

@@ -621,4 +621,6 @@ get lab time ([GUMBEL.md](demo3-cephdag/GUMBEL.md)).
 * **Tasks and outputs are placed; inputs are not.** Data is placed once when it is
   loaded. The proposal's idea of placing related inputs together is not built.
 * **Two systems.** Part 1's slice API does not submit to this scheduler, and this
-  cluster has run neither the slice nor the Demo 2 conversion.
+  cluster has run neither the slice nor the Demo 2 conversion. *Final version:* the
+  slice is now a function of this scheduler, behind its own API
+  ([part 3](design-document-final.md)); the Demo 2 conversion still runs only on CephFS.

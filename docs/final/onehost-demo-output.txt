@@ -1,0 +1,26 @@
+API on http://127.0.0.1:8000
+
+  slice-9b21082375ac: slice in cs under data-local: done
+  slice-c69a891dc3c5: slice in disagg under fifo-hash: done
+  prep-b09dcd1c03af: preprocess in cs under data-local: done
+  prep-ad5c320af2ed: preprocess in cs under heft: done
+  prep-ddcbf81ac7d7: preprocess in disagg under fifo-hash: done
+  prep-e3791bbccff5: preprocess in disagg under heft: done
+  prep-20df0b3873c5: slice-preprocess in cs under heft: done
+  prep-7d7994b267c9: slice-preprocess in disagg under heft: done
+
+request           mode    policy      wall s  plan ms  moved MB  local reads  kept  outputs
+----------------  ------  ----------  ------  -------  --------  -----------  ----  ------------
+slice             cs      data-local  0.10    0.3      1.20      83%          6/18  546b4131bd38
+slice             disagg  fifo-hash   0.08    0.1      9.12      0%           6/18  546b4131bd38
+preprocess        cs      data-local  1.09    2.5      1.20      97%                db9c6ae1efa7
+preprocess        cs      heft        1.12    2.4      2.81      93%                db9c6ae1efa7
+preprocess        disagg  fifo-hash   0.99    0.9      62.96     0%                 db9c6ae1efa7
+preprocess        disagg  heft        0.95    2.0      62.96     0%                 db9c6ae1efa7
+slice-preprocess  cs      heft        0.51    2.1      0.74      96%          6/18  ec54f53f8a0d
+slice-preprocess  disagg  heft        0.49    2.3      25.81     0%           6/18  ec54f53f8a0d
+
+slice: outputs identical across modes and policies; every run verified
+preprocess: outputs identical across modes and policies; every run verified
+slice-preprocess: outputs identical across modes and policies; every run verified
+DEMO PASSED

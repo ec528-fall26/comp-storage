@@ -1,4 +1,4 @@
-# Computational Storage — EC528 Demo 3
+# Computational Storage — EC528 Final
 
 **Team** — Aakash, Harshada, Ivan, Jeehan, Mason
 
@@ -9,22 +9,36 @@ transforming them, and writing the results back to storage. When workers run bes
 the stored data, much of that traffic stays local. This project measures when that
 saves time and how to schedule the work across multiple storage nodes.
 
-## What is in this branch
+## The final system
 
-Demo 3 contains two implementations with their own clients and testbeds.
+One HTTP API in front of a multi-node scheduler. A user asks for a keyword slice of
+DROID, for DROID preprocessing, or for both; the scheduler places every task and every
+output with the chosen policy, and workers run beside the data in Ceph. The same request
+runs with workers on the storage nodes (`cs`) or on separate compute nodes (`disagg`), and
+gives the same outputs.
 
-| Component | What it does | Start here |
+```bash
+cd cephdag
+python3 -m venv /tmp/cstore-final
+/tmp/cstore-final/bin/pip install -r requirements-onehost.txt
+/tmp/cstore-final/bin/python -m experiments.local_demo      # ends with DEMO PASSED
+```
+
+That runs the whole request path in one process (Python 3.9–3.13). On real Ceph on one
+Ubuntu machine: `sudo cephdag/infra/onehost.sh up`, `ingest`, `api`, `demo`. On the
+eight-node lab: `cephdag/infra/lab-api.sh`. Design, commands and results:
+[part 3, the final system](docs/design-document-final.md).
+
+| Part | What it does | Design and reproduction |
 | --- | --- | --- |
-| Keyword-slice API | Accepts keywords over HTTP and filters DROID episodes on a storage node. Uses the CephFS job queue and worker from Demo 2. | [API design and reproduction](docs/design-document.md) |
-| Multi-node scheduler | Executes task graphs over Ceph RADOS, choosing where each task runs and where its outputs are stored. Evaluated on eight storage nodes emulated on one host. | [Multi-node design and reproduction](docs/design-document-multinode.md) |
-
-The API currently submits to the CephFS worker. Connecting it to the multi-node graph
-scheduler is future work.
+| Final: API over the scheduler | Slices and preprocesses DROID through one API, placed by the multi-node scheduler | [part 3](docs/design-document-final.md) |
+| Keyword-slice API (Demo 3) | Accepts keywords over HTTP and filters DROID episodes on one CephFS storage node. Uses the job queue and worker from Demo 2. | [part 1](docs/design-document.md) |
+| Multi-node scheduler (Demo 3) | Executes task graphs over Ceph RADOS, choosing where each task runs and where its outputs are stored. Evaluated on eight storage nodes emulated on one host. | [part 2](docs/design-document-multinode.md) |
 
 ## Start here
 
 ```bash
-git clone --branch demo-3 https://github.com/ec528-fall26/comp-storage.git
+git clone --branch final https://github.com/ec528-fall26/comp-storage.git
 cd comp-storage
 ```
 
@@ -32,7 +46,8 @@ All commands in this README start at the repository root.
 
 | Goal | Instructions |
 | --- | --- |
-| Understand the presentation | [Aakash's slides](slides/demo-3-aakash.pptx), [ten-minute narrative](docs/demo3-narrative.md), and [team slides](slides/Demo3.pptx) |
+| Run the final system | [Part 3](docs/design-document-final.md): local demo, real Ceph on one host, or the lab |
+| Understand the Demo 3 presentation | [Team slides](slides/demo3_combined_v2.pptx) and the [ten-minute narrative](docs/demo3-narrative.md) |
 | Recreate the published charts from the included measurements | Run the commands below. Requires Python and Matplotlib. |
 | Run the multi-node code's local tests | Follow [local tests](docs/design-document-multinode.md#local-tests). Requires Python, NumPy, DROID dependencies, and Rust. |
 | Rerun the multi-node experiments | Follow [lab setup](docs/design-document-multinode.md#3-setup), then [experiments](docs/design-document-multinode.md#4-experiments-and-results). Requires a Linux Docker host with sufficient CPU, memory, and disk. |
@@ -59,7 +74,7 @@ output digest per comparison cell. Fonts and rendering can vary with the local
 Matplotlib installation. The [results guide](docs/demo3-cephdag/README.md) maps the
 tables and records to each experiment.
 
-## Main results
+## Demo 3 results
 
 | Experiment | Configuration | Measured result |
 | --- | --- | --- |
@@ -76,10 +91,13 @@ repeat counts, and limitations behind each comparison.
 
 | Path | Contents |
 | --- | --- |
-| `bin/`, `src/cstore/` | Keyword-slice client and API, CephFS queue, service, and worker |
+| `bin/cstore-client` | The client for both APIs |
+| `src/cstore/` | Keyword-slice API on CephFS, queue, service, and worker |
 | `src/worker/`, `src/third_party/` | Container environment and the LeRobot converter |
 | `infra/`, `experiments/`, `tests/` | API/conversion deployment, experiments, and tests |
-| `cephdag/` | Multi-node client, scheduler, workers, Rust planner, lab, campaigns, and tests |
+| `cephdag/` | The final API (`cephdag/api.py`), multi-node client, scheduler, workers, Rust planner, lab, campaigns, and tests |
+| `docs/design-document-final.md` | The final system: design and reproduction |
+| `docs/final/` | Records of the final system's runs |
 | `docs/design-document.md` | API/conversion design and reproduction |
 | `docs/design-document-multinode.md` | Multi-node design and reproduction |
 | `docs/demo3-cephdag/` | Results, analyses, charts, slide sources, and source-history bundles |
