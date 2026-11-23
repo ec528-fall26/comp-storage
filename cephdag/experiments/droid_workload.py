@@ -15,7 +15,7 @@ import json
 import numpy as np
 
 from cephdag import droid
-from cephdag.graph import Dataset, Graph, ref_from_dict
+from cephdag.graph import Dataset, Graph, ObjectRef, ref_from_dict
 from cephdag.model import FunctionCost
 
 # Output estimates measured on DROID 1.0.1 shard 00217 at 128x128; the worker records
@@ -24,6 +24,7 @@ VIDEO_RATIO = 0.33
 PARQUET_RATIO = 0.69
 CHECKED_FRAMES = 8
 FINAL_TYPES = ("droid-video", "droid-stats", "parquet")
+SLICE_RATIO = 1.0
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,57 @@ def build_graph(dataset, resolution, steps):
     return graph
 
 
+def build_slice_graph(dataset, keywords, resolution=None, steps=None, fused=False):
+    """Per partition, a keyword_slice task; with a resolution, the matching episodes then go
+    through the pipeline of build_graph (or build_fused_graph if `fused`).
+
+    The planner cannot know how much a slice keeps, so until a slice has run its output is
+    estimated as its whole input (SLICE_RATIO). The pipeline's estimates and memory
+    reservations after it are then those of the unsliced partition, an upper bound; the
+    worker records the real sizes, and later decisions use them."""
+    keywords = droid.normalize_keywords(keywords)
+    graph = Graph()
+    for index, ref in enumerate(dataset.shards):
+        (sliced,) = graph.add(
+            droid.SLICE, [ref], ratios=[SLICE_RATIO], iterations=0, params={"keywords": keywords}
+        )
+        if resolution is None:
+            continue
+        add_pipeline(graph, sliced, graph.size(sliced), steps[index], resolution, fused)
+    return graph
+
+
+def add_pipeline(graph, ref, size, count, resolution, fused):
+    """The pipeline tasks of one partition `ref` of `size` bytes and `count` steps."""
+    frames = droid.frame_bytes(count, resolution)
+    state = count * droid.STATE_COLUMNS * 8
+    if fused:
+        if not droid.fits_fused(size, count, resolution, graph.memory_limit):
+            raise ValueError(
+                f"partition {ref.partition} ({size} bytes, {count} steps) does not fit "
+                "one fused task in the worker's memory"
+            )
+        ratios = [
+            frames * VIDEO_RATIO / size,
+            frames * stats_ratio(resolution) / size,
+            state * PARQUET_RATIO / size,
+        ]
+        graph.add(
+            droid.FUSED, [ref], ratios=ratios, iterations=0, params={"resolution": resolution}
+        )
+        return
+    frames_ref, state_ref = graph.add(
+        "decode_resize@1",
+        [ref],
+        ratios=[frames / size, state / size],
+        iterations=0,
+        params={"resolution": resolution},
+    )
+    graph.add("encode_video@1", [frames_ref], ratios=[VIDEO_RATIO], iterations=0)
+    graph.add("frame_stats@1", [frames_ref], ratios=[stats_ratio(resolution)], iterations=0)
+    graph.add("state_parquet@1", [state_ref], ratios=[PARQUET_RATIO], iterations=0)
+
+
 def build_fused_graph(dataset, resolution, steps):
     """One droid_fused task per partition, whose outputs are estimated as the unfused
     graph's videos, statistics and Parquet. Refuses a partition whose fused task would not
@@ -181,11 +233,13 @@ def partition_refs(tasks):
     return decode.inputs[0], frames_ref, state_ref, video_ref, stats_ref, parquet_ref
 
 
-def verify_partition(store, tasks, resolution, generator):
+def verify_partition(store, tasks, resolution, generator, resolve=lambda ref: ref):
     """Check one partition's outputs against its frames, state and source object. The frames
-    and state of a fused partition, never stored, are derived again from the source."""
+    and state of a fused partition, never stored, are derived again from the source.
+    `resolve` turns a task output reference into its stored object (the source of a
+    pipeline after a keyword slice is the slice's output)."""
     source, frames_ref, state_ref, video_ref, stats_ref, parquet_ref = partition_refs(tasks)
-    data = store.read(source)
+    data = store.read(resolve(source))
     source_header, source_state, images = droid.unpack_episodes(data)
     if frames_ref is None:
         header, frames, _, state = droid.decode(data, resolution)
@@ -230,6 +284,7 @@ def verify_partition(store, tasks, resolution, generator):
             np.arange(episode["first_step"], episode["first_step"] + episode["steps"])
             for episode in source_header["episodes"]
         ]
+        or [np.empty(0, np.int64)]
     )
     check(np.array_equal(table.column("step").to_numpy(), steps), "Parquet step column")
     return {"frames": len(frames), "decoded": decoded, "sampled": len(sampled), "rows": len(state)}
@@ -246,10 +301,18 @@ def verify(store, result, graph, resolution, samples=3, seed=20261112):
     count = min(samples, len(partitions))
     chosen = sorted({round(i * (len(partitions) - 1) / max(1, count - 1)) for i in range(count)})
     totals = {"partitions": 0, "frames": 0, "decoded": 0, "sampled": 0, "rows": 0}
+    stored = {
+        task_id: [ref_from_dict(output) for output in entry["result"]["outputs"]]
+        for task_id, entry in result["tasks"].items()
+    }
+
+    def resolve(ref):
+        return ref if isinstance(ref, ObjectRef) else stored[ref.task][ref.output]
+
     for position in chosen:
         partition = partitions[position]
         generator = np.random.default_rng(seed + partition)
-        checked = verify_partition(store, tasks[partition], resolution, generator)
+        checked = verify_partition(store, tasks[partition], resolution, generator, resolve)
         totals["partitions"] += 1
         for key, value in checked.items():
             totals[key] += value
@@ -259,6 +322,84 @@ def verify(store, result, graph, resolution, samples=3, seed=20261112):
         "source JPEGs with the worker's resize (all frames, for a fused partition)"
     )
     return {**totals, "final_outputs_sha256": final_digest(result, graph), "method": method}
+
+
+def slice_summary(store, result, graph, verify=False):
+    """What the keyword_slice tasks of a run kept, from their outputs' headers.
+
+    Episodes are counted once however many partitions they span (by their piece that starts
+    at step 0). With `verify`, every partition is filtered again here from its input, and the
+    output must hold exactly the matching pieces with their state and images unchanged."""
+    totals = {
+        "episodes_scanned": 0,
+        "episodes_kept": 0,
+        "pieces_scanned": 0,
+        "pieces_kept": 0,
+        "bytes_scanned": 0,
+        "bytes_out": 0,
+        "kept": [],
+    }
+    keywords = None
+    for task_id in sorted(result["tasks"]):
+        task = graph.tasks[task_id]
+        if task.function != droid.SLICE:
+            continue
+        keywords = task.params["keywords"]
+        outputs = result["tasks"][task_id]["result"]["outputs"]
+        sliced = store.read(ref_from_dict(outputs[0]))
+        header, _ = droid.unpack(sliced, "episodes")
+        totals["bytes_scanned"] += graph.size(task.inputs[0])
+        totals["bytes_out"] += len(sliced)
+        totals["pieces_scanned"] += header["slice"]["scanned"]
+        totals["episodes_scanned"] += header["slice"]["scanned_episodes"]
+        totals["pieces_kept"] += len(header["episodes"])
+        for entry in header["episodes"]:
+            if entry["first_step"] == 0:
+                totals["episodes_kept"] += 1
+                totals["kept"].append(
+                    {
+                        "source": header["source"],
+                        "episode": entry["episode"],
+                        "instruction": entry["instruction"],
+                    }
+                )
+        if verify:
+            check_slice(store.read(task.inputs[0]), sliced, keywords)
+    totals["keywords"] = keywords
+    if verify:
+        totals["slice_verification"] = (
+            "every partition filtered again from its input; outputs hold exactly the matching "
+            "pieces, with state rows and JPEG bytes unchanged"
+        )
+    return totals
+
+
+def check_slice(source, sliced, keywords):
+    """Raise unless `sliced` holds exactly the pieces of `source` that match `keywords`."""
+    matches = droid.matcher(keywords)
+    header, state, images = droid.unpack_episodes(source)
+    out_header, out_state, out_images = droid.unpack_episodes(sliced)
+    cameras = len(header["cameras"])
+    expected_entries = []
+    expected_rows = []
+    expected_images = []
+    row = 0
+    for entry in header["episodes"]:
+        steps = entry["steps"]
+        if matches(entry):
+            expected_entries.append(entry)
+            expected_rows.append(state[row : row + steps])
+            expected_images += images[row * cameras : (row + steps) * cameras]
+        row += steps
+    check(out_header["episodes"] == expected_entries, "slice kept other episodes than match")
+    check(out_header["source"] == header["source"], "slice changed the source")
+    rows = np.concatenate(expected_rows) if expected_rows else np.empty((0, droid.STATE_COLUMNS))
+    check(np.array_equal(out_state, rows), "slice changed the state rows")
+    check(len(out_images) == len(expected_images), "slice changed the number of images")
+    check(
+        all(bytes(a) == bytes(b) for a, b in zip(out_images, expected_images)),
+        "slice changed the images",
+    )
 
 
 def final_digest(result, graph):

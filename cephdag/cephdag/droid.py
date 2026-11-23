@@ -9,6 +9,11 @@ Per partition of whole consecutive episodes (October pipeline, droid-dag-v1):
 droid_fused runs all four on one partition in one task and keeps frames and state in
 memory; its outputs are byte for byte those of the four tasks.
 
+keyword_slice keeps the episodes whose instruction contains every keyword and writes
+them as a smaller `episodes` object, which the pipeline above can consume:
+
+    episodes --keyword_slice--> episodes (only the matching ones)
+
 Every DROID object is MAGIC, a little-endian u32 header length, a JSON header and a
 payload. An `episodes` object keeps the camera images JPEG-encoded as in the RLDS source,
 so decoding stays inside the timed pipeline. Its payload is the float64 state rows
@@ -20,6 +25,7 @@ runs, so clients can build graphs without them.
 
 import io
 import json
+import re
 import struct
 
 import numpy as np
@@ -39,6 +45,9 @@ MAX_OBJECT_BYTES = 64 * 2**20
 STATS_CHUNK_FRAMES = 64
 FUNCTIONS = ("decode_resize@1", "encode_video@1", "frame_stats@1", "state_parquet@1")
 FUSED = "droid_fused@1"
+SLICE = "keyword_slice@1"
+MAX_KEYWORDS = 16
+MAX_KEYWORD_CHARS = 64
 
 
 def pack(header, *blocks):
@@ -63,9 +72,11 @@ def total_steps(header):
     return sum(episode["steps"] for episode in header["episodes"])
 
 
-def pack_episodes(source, episodes):
+def pack_episodes(source, episodes, extra=None):
     """One `episodes` object. Each episode is a dict with episode, first_step, instruction,
-    state (steps x STATE_COLUMNS) and images (steps x cameras JPEG bytes, step-major)."""
+    state (steps x STATE_COLUMNS) and images (steps x cameras JPEG bytes, step-major), and
+    optionally `alternatives`, the source's other phrasings of the instruction. `extra`
+    adds keys to the header, which the pipeline functions ignore."""
     entries = []
     states = []
     images = []
@@ -74,17 +85,25 @@ def pack_episodes(source, episodes):
         steps = len(state)
         if state.shape != (steps, STATE_COLUMNS) or len(episode["images"]) != steps * len(CAMERAS):
             raise ValueError("episode state and images disagree on the number of steps")
-        entries.append(
-            {
-                "episode": episode["episode"],
-                "first_step": episode["first_step"],
-                "steps": steps,
-                "instruction": episode["instruction"],
-            }
-        )
+        entry = {
+            "episode": episode["episode"],
+            "first_step": episode["first_step"],
+            "steps": steps,
+            "instruction": episode["instruction"],
+        }
+        # Only when present, so that objects of episodes without them keep their bytes.
+        if episode.get("alternatives"):
+            entry["alternatives"] = list(episode["alternatives"])
+        entries.append(entry)
         states.append(state.tobytes())
         images += episode["images"]
-    header = {"kind": "episodes", "source": source, "cameras": list(CAMERAS), "episodes": entries}
+    header = {
+        **(extra or {}),
+        "kind": "episodes",
+        "source": source,
+        "cameras": list(CAMERAS),
+        "episodes": entries,
+    }
     lengths = np.array([len(image) for image in images], dtype="<u4").tobytes()
     return pack(header, *states, lengths, *images)
 
@@ -290,3 +309,76 @@ def droid_fused(inputs, params, output_sizes):
         stats_object(frames_header, frames),
         parquet_object(state_header, state),
     )
+
+
+def normalize_keywords(keywords):
+    """The keywords of a slice request: stripped, lower-cased, without repeats, in order.
+
+    Raises ValueError for anything but a nonempty list of at most MAX_KEYWORDS strings of at
+    most MAX_KEYWORD_CHARS characters each."""
+    if not isinstance(keywords, (list, tuple)) or not all(isinstance(k, str) for k in keywords):
+        raise ValueError("keywords must be a list of strings")
+    words = []
+    for keyword in keywords:
+        word = keyword.strip().lower()
+        if len(word) > MAX_KEYWORD_CHARS:
+            raise ValueError(f"a keyword is longer than {MAX_KEYWORD_CHARS} characters")
+        if word and word not in words:
+            words.append(word)
+    if not words:
+        raise ValueError("keywords must contain at least one word")
+    if len(words) > MAX_KEYWORDS:
+        raise ValueError(f"at most {MAX_KEYWORDS} keywords")
+    return words
+
+
+def instruction_texts(entry):
+    """The nonempty instruction texts of an episode entry: the instruction and its
+    alternative phrasings."""
+    return [text for text in [entry.get("instruction", ""), *entry.get("alternatives", ())] if text]
+
+
+def matcher(keywords):
+    """A predicate on episode entries: some instruction text contains every keyword as a
+    whole word, ignoring case. The rule of the CephFS slice (droid_rlds_slice)."""
+    patterns = [re.compile(rf"\b{re.escape(word)}\b", re.IGNORECASE) for word in keywords]
+
+    def matches(entry):
+        return any(all(p.search(text) for p in patterns) for text in instruction_texts(entry))
+
+    return matches
+
+
+@function("keyword_slice", "1", inputs=["droid-episodes"], outputs=["droid-episodes"])
+def keyword_slice(inputs, params, output_sizes):
+    """Keep the episodes whose instruction contains every keyword, bytes unchanged.
+
+    An episode split over several partitions is a piece in each, and every piece carries
+    the instruction, so the pieces of an episode are kept or dropped together. The output
+    header's `slice` records the keywords, how many pieces were scanned and how many
+    episodes start in this partition."""
+    keywords = normalize_keywords(params["keywords"])
+    header, state, images = unpack_episodes(inputs[0])
+    matches = matcher(keywords)
+    cameras = len(header["cameras"])
+    kept = []
+    row = 0
+    for entry in header["episodes"]:
+        steps = entry["steps"]
+        if matches(entry):
+            kept.append(
+                {
+                    **entry,
+                    "state": state[row : row + steps],
+                    "images": [
+                        bytes(view) for view in images[row * cameras : (row + steps) * cameras]
+                    ],
+                }
+            )
+        row += steps
+    scanned = {
+        "keywords": keywords,
+        "scanned": len(header["episodes"]),
+        "scanned_episodes": sum(1 for entry in header["episodes"] if entry["first_step"] == 0),
+    }
+    return (pack_episodes(header["source"], kept, {"slice": scanned}),)

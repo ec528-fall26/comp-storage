@@ -31,6 +31,7 @@ from cephdag.graph import WORKER_MEMORY
 SOURCE_URL = "https://storage.googleapis.com/gresearch/robotics/droid/1.0.1"
 SHARD_COUNT = 2048
 STEPS = "steps/"
+ALTERNATIVE_INSTRUCTIONS = ("language_instruction_2", "language_instruction_3")
 
 
 def shard_name(shard):
@@ -145,10 +146,19 @@ def parse_episode(record, index):
         [joints.reshape(steps, droid.JOINTS), action.reshape(steps, droid.JOINTS)], axis=1
     ).astype("<f8")
     instructions = bytes_values(features.get(f"{STEPS}language_instruction", b""))
+    instruction = instructions[0].decode() if instructions else ""
+    # DROID 1.0.1 has up to two more phrasings per episode; the keyword slice matches all.
+    alternatives = []
+    for key in ALTERNATIVE_INSTRUCTIONS:
+        values = bytes_values(features.get(f"{STEPS}{key}", b""))
+        text = values[0].decode() if values else ""
+        if text and text != instruction and text not in alternatives:
+            alternatives.append(text)
     return {
         "episode": index,
         "first_step": 0,
-        "instruction": instructions[0].decode() if instructions else "",
+        "instruction": instruction,
+        "alternatives": alternatives,
         "state": state,
         "images": [images[step] for step in range(steps) for images in cameras],
         "record_bytes": len(record),

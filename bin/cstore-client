@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Ask the cluster for the DROID episodes that match some keywords.
+"""Ask the cluster for a keyword slice of DROID, or for DROID preprocessing.
 
-    bin/cstore-client --keywords put,mug --max-episodes 20
+    bin/cstore-client --keywords put,mug
+    bin/cstore-client --keywords put,mug --policy heft --mode disagg
+    bin/cstore-client --function preprocess --resolution 64
+    bin/cstore-client --function slice-preprocess --keywords mug --verify
 
-Sends one request to the API server, then follows the job until it finishes
-and prints the result. The slice itself stays in storage, under the output
-folder it prints. Standard library only. Exit code 0 means the job finished.
+Sends one request to the API server, follows the job until it finishes and prints the
+result. The data never comes to this machine: outputs stay in storage. Standard library
+only. Exit code 0 means the job finished.
+
+Two servers answer: the multi-node scheduler's (cephdag/cephdag/api.py), which accepts
+every option here, and the single-storage-node CephFS API (src/cstore/api.py), which
+accepts --keywords and --max-episodes only. The client asks /health which one it is.
 """
 
 import argparse
@@ -16,10 +23,14 @@ import time
 import urllib.error
 import urllib.request
 
+SCHEDULER_OPTIONS = ("function", "policy", "mode", "datasets", "resolution", "fused", "verify", "keep")
+
 
 def call(method, url, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(
+        url, data=data, method=method, headers={"Content-Type": "application/json"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.loads(r.read())
@@ -29,18 +40,85 @@ def call(method, url, body=None):
         sys.exit(f"cannot reach {url}: {e.reason}")
 
 
+def mb(b):
+    return f"{b / 1e6:,.1f} MB"
+
+
+def words(text):
+    return [k.strip() for k in text.split(",") if k.strip()]
+
+
+def request_for(a, scheduler):
+    """The request body for the server's API; refuses options a CephFS server lacks."""
+    request = {}
+    if a.keywords is not None:
+        request["keywords"] = words(a.keywords)
+    chosen = {name: getattr(a, name) for name in SCHEDULER_OPTIONS if getattr(a, name) not in (None, False)}
+    if not scheduler:
+        if chosen:
+            sys.exit(f"this server is the single-node CephFS API; it does not take --{', --'.join(chosen)}")
+        if a.keywords is None:
+            sys.exit("this server only makes keyword slices: give --keywords")
+        request["max_episodes"] = a.max_episodes if a.max_episodes is not None else 20
+        return request
+    if a.max_episodes is not None:
+        sys.exit("the scheduler scans every partition in parallel; --max-episodes is not supported")
+    if "datasets" in chosen:
+        chosen["datasets"] = words(chosen["datasets"])
+    request.update(chosen)
+    return request
+
+
+def print_scheduler_result(status):
+    print(f"  ran under {status['policy']} in {status['wall_seconds']:.2f} s "
+          f"(planning {status['planning_seconds']:.3f} s), {status['tasks']} tasks")
+    print(f"  moved between hosts: {mb(status['moved_bytes'])} "
+          f"(read {mb(status['moved_read_bytes'])}, wrote {mb(status['moved_write_bytes'])}); "
+          f"{status['local_read_fraction']:.0%} of input bytes read locally")
+    if status.get("network_tx_bytes"):
+        print(f"  interface counters: {mb(status['network_tx_bytes'])} sent by all nodes")
+    for node, entry in status["nodes"].items():
+        if not entry["tasks"]:
+            print(f"    node {node}: no tasks, stores {mb(entry['stored_bytes'])} of the outputs")
+            continue
+        tasks = "1 task" if entry["tasks"] == 1 else f"{entry['tasks']} tasks"
+        print(f"    node {node}: {tasks}, read {mb(entry['read_local_bytes'])} local "
+              f"+ {mb(entry['read_remote_bytes'])} remote, stores {mb(entry['stored_bytes'])}")
+    if "episodes_kept" in status:
+        print(f"  episodes kept: {status['episodes_kept']} of {status['episodes_scanned']} scanned")
+        print(f"  bytes read in storage: {mb(status['bytes_scanned'])}, slice: {mb(status['bytes_out'])}")
+    for dtype, entry in status.get("pipeline_outputs", {}).items():
+        print(f"  {dtype}: {entry['objects']} objects, {mb(entry['bytes'])}")
+    if "verification" in status or "slice_verification" in status:
+        print("  verified: outputs checked independently after the run")
+    print(f"  outputs: {status['outputs']} objects, {mb(status['output_bytes'])}, "
+          f"in storage under runs/{status['run_id']}/")
+
+
 def main():
-    p = argparse.ArgumentParser(description="Select DROID episodes whose instruction contains ALL the keywords.")
-    p.add_argument("--keywords", required=True, help="comma-separated, e.g. put,mug")
-    p.add_argument("--max-episodes", type=int, default=20, help="stop after this many matches (default 20)")
+    p = argparse.ArgumentParser(description="Keyword slices and DROID preprocessing, run where the data is stored.")
+    p.add_argument("--keywords", help="comma-separated, e.g. put,mug: keep episodes whose instruction has ALL of them")
+    p.add_argument("--max-episodes", type=int, help="CephFS API only: stop after this many matches (default 20)")
+    p.add_argument("--function", choices=["slice", "preprocess", "slice-preprocess"], help="scheduler API only")
+    p.add_argument("--policy", help="scheduler API only: e.g. data-local, heft, fifo-hash (GET /cluster lists them)")
+    p.add_argument("--mode", help="scheduler API only: e.g. cs or disagg, as the server was started")
+    p.add_argument("--datasets", help="scheduler API only: comma-separated subset of the served datasets")
+    p.add_argument("--resolution", type=int, help="scheduler API only: frame size for preprocessing")
+    p.add_argument("--fused", action="store_true", help="scheduler API only: one task per partition")
+    p.add_argument("--verify", action="store_true", help="scheduler API only: check outputs after the run")
+    p.add_argument("--keep", choices=["final", "all"], help="scheduler API only: keep intermediate objects")
+    p.add_argument("--json", action="store_true", help="print the final job record as JSON")
+    p.add_argument("--timeout", type=float, default=3600, help="give up following the job after this many seconds")
     p.add_argument("--server", default=os.environ.get("CSTORE_SERVER", "http://localhost:8000"))
     a = p.parse_args()
 
-    request = {"keywords": [k.strip() for k in a.keywords.split(",") if k.strip()], "max_episodes": a.max_episodes}
+    scheduler = call("GET", f"{a.server}/health").get("backend") == "cephdag"
+    request = request_for(a, scheduler)
     print(f"request: {json.dumps(request)}")
     job_id = call("POST", f"{a.server}/jobs", request)["job_id"]
 
     last = None
+    deadline = time.monotonic() + a.timeout
     while True:
         status = call("GET", f"{a.server}/jobs/{job_id}")
         if status["status"] != last:
@@ -48,12 +126,19 @@ def main():
             last = status["status"]
         if status["status"] in ("done", "failed"):
             break
-        time.sleep(1)
+        if time.monotonic() > deadline:
+            print(f"  still {status['status']} after {a.timeout:.0f} s; GET {a.server}/jobs/{job_id} to follow it")
+            return 2
+        time.sleep(0.2 if scheduler else 1)
 
+    if a.json:
+        print(json.dumps(status, indent=1, sort_keys=True))
     if status["status"] == "failed":
         print(f"  error: {status.get('error', 'see the service log')}")
         return 1
-    mb = lambda b: f"{b / 1e6:,.1f} MB"
+    if scheduler:
+        print_scheduler_result(status)
+        return 0
     print(f"  episodes kept: {status['episodes_kept']} of {status['episodes_scanned']} scanned")
     print(f"  bytes read in storage: {mb(status['bytes_scanned'])}, slice: {mb(status['bytes_out'])}")
     print(f"  slice: {status['output']}  (under the storage root)")
