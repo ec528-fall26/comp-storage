@@ -97,7 +97,7 @@ make_pools() {
     host="$(crush_host "$name")"
     [[ -n "$host" ]] || die "storage node $name has no CRUSH host with OSDs (ceph osd tree)"
     if ! grep -qx "cephdag-n$i" <<< "$existing"; then
-      say "pool cephdag-n$i on $host ($REPLICAS copies, failure domain osd)"
+      say "pool cephdag-n$i on $host (copies: $REPLICAS, failure domain osd)"
       tools ceph osd crush rule create-replicated "cephdag-pin$i" "$host" osd >/dev/null 2>&1 || true
       tools ceph osd pool create "cephdag-n$i" 32 32 replicated "cephdag-pin$i" >/dev/null
       tools ceph osd pool set "cephdag-n$i" size "$REPLICAS" --yes-i-really-mean-it >/dev/null
@@ -178,7 +178,7 @@ up() {
   kn rollout status statefulset/cephdag-compute --timeout=20m
   check_workers
   if kn get deployment cephdag-api >/dev/null 2>&1; then api; fi
-  say "up; next: infra/rook.sh ingest 550-552"
+  say "up; next: infra/rook.sh ingest 2"
 }
 
 check_workers() {  # every worker of both modes answers /state, asked from a storage worker pod
