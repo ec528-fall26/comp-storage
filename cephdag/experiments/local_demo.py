@@ -224,13 +224,20 @@ def table(rows):
     )
 
 
-def run_requests(base):
-    """Send every request of REQUESTS to the API at `base`, print the table; True if all
-    finished and each kind of request gave the same outputs everywhere."""
+def run_requests(base, only_mode=None, digests_file=None):
+    """Send every request of REQUESTS (those of `only_mode`, if given) to the API at `base`,
+    print the table; True if all finished and each kind of request gave the same outputs
+    everywhere, including the runs recorded in `digests_file` by earlier invocations."""
     rows = []
     digests = {}
+    if digests_file and digests_file.exists():
+        digests = {
+            label: set(found) for label, found in json.loads(digests_file.read_text()).items()
+        }
     passed = True
     for label, request in REQUESTS:
+        if only_mode and request["mode"] != only_mode:
+            continue
         request = {**request, "verify": True}
         job = http("POST", f"{base}/jobs", request)
         status = follow(base, job["job_id"])
@@ -246,6 +253,10 @@ def run_requests(base):
     print()
     print(table(rows))
     print()
+    if digests_file:
+        digests_file.write_text(
+            json.dumps({label: sorted(found) for label, found in digests.items()})
+        )
     for label, found in digests.items():
         same = "identical" if len(found) == 1 else f"DIFFERENT ({len(found)} digests)"
         print(f"{label}: outputs {same} across modes and policies; every run verified")
@@ -273,10 +284,15 @@ def main():
         help="send the requests to this running API (modes cs and disagg) instead of "
         "building the in-process cluster",
     )
+    parser.add_argument("--only-mode", help="with --server: only the requests of this mode")
+    parser.add_argument(
+        "--digests", type=Path, help="with --server: compare and record output digests here"
+    )
     args = parser.parse_args()
     if args.server:
         print(f"API on {args.server}\n")
-        return 0 if run_requests(args.server.rstrip("/")) else 1
+        passed = run_requests(args.server.rstrip("/"), args.only_mode, args.digests)
+        return 0 if passed else 1
     if args.nodes < 2:
         parser.error("--nodes must be at least 2")
     sources = args.shard or [FIXTURE]
