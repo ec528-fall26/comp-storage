@@ -224,6 +224,36 @@ def table(rows):
     )
 
 
+def run_requests(base):
+    """Send every request of REQUESTS to the API at `base`, print the table; True if all
+    finished and each kind of request gave the same outputs everywhere."""
+    rows = []
+    digests = {}
+    passed = True
+    for label, request in REQUESTS:
+        request = {**request, "verify": True}
+        job = http("POST", f"{base}/jobs", request)
+        status = follow(base, job["job_id"])
+        rows.append(row(label, job, status))
+        if status["status"] != "done":
+            print(f"  {job['job_id']}: {label} failed: {status.get('error')}", flush=True)
+            passed = False
+            continue
+        digests.setdefault(label, set()).add(status["outputs_digest"])
+        print(
+            f"  {job['job_id']}: {label} in {job['mode']} under {job['policy']}: done", flush=True
+        )
+    print()
+    print(table(rows))
+    print()
+    for label, found in digests.items():
+        same = "identical" if len(found) == 1 else f"DIFFERENT ({len(found)} digests)"
+        print(f"{label}: outputs {same} across modes and policies; every run verified")
+        passed &= len(found) == 1
+    print("DEMO PASSED" if passed else "DEMO FAILED")
+    return passed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--nodes", type=int, default=4, help="storage nodes (default 4)")
@@ -238,7 +268,15 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--serve", action="store_true", help="keep the API up after the requests")
     parser.add_argument("--state-dir", type=Path, help="write each finished job's record here")
+    parser.add_argument(
+        "--server",
+        help="send the requests to this running API (modes cs and disagg) instead of "
+        "building the in-process cluster",
+    )
     args = parser.parse_args()
+    if args.server:
+        print(f"API on {args.server}\n")
+        return 0 if run_requests(args.server.rstrip("/")) else 1
     if args.nodes < 2:
         parser.error("--nodes must be at least 2")
     sources = args.shard or [FIXTURE]
@@ -252,52 +290,28 @@ def main():
     started = time.perf_counter()
     names = ingest(modes[0].client, sources, args.copies, args.nodes, args.resolution)
     stored = sum(ref.size for name in names for ref in modes[0].client.dataset(name).shards)
+    held = sum(1 for copy in range(args.copies) if placement(args.nodes, copy) == (0,))
     print(
         f"cluster: {args.nodes} storage nodes; cs = a worker on each, disagg = {args.nodes} "
         f"compute-only nodes; emulated link {args.link_mbit:g} Mbit/s"
     )
     print(
-        f"ingested {len(names)} datasets, {stored / 1e6:.1f} MB, in {time.perf_counter() - started:.1f} s; "
-        f"node 0 holds {sum(1 for i in range(args.copies) if placement(args.nodes, i) == (0,))} of them"
+        f"ingested {len(names)} datasets, {stored / 1e6:.1f} MB, in "
+        f"{time.perf_counter() - started:.1f} s; node 0 holds {held} of them"
     )
     service = api.Service(modes, names, policy="data-local", state_dir=args.state_dir)
     server = api.serve(service, "127.0.0.1", args.port)
     base = f"http://127.0.0.1:{server.server_address[1]}"
     print(f"API on {base}  (try: bin/cstore-client --server {base} --keywords cup)\n")
-    rows = []
-    digests = {}
-    failed = False
-    for label, request in REQUESTS:
-        request = {**request, "verify": True}
-        job = http("POST", f"{base}/jobs", request)
-        status = follow(base, job["job_id"])
-        rows.append(row(label, job, status))
-        if status["status"] != "done":
-            failed = True
-            continue
-        digests.setdefault(label, set()).add(status["outputs_digest"])
-        print(
-            f"  {job['job_id']}: {label} in {job['mode']} under {job['policy']}: done", flush=True
-        )
-    print()
-    print(table(rows))
-    print()
-    for label, found in digests.items():
-        same = "identical" if len(found) == 1 else f"DIFFERENT ({len(found)} digests)"
-        print(f"{label}: outputs {same} across modes and policies; every run verified")
-        failed |= len(found) != 1
-    if failed:
-        print("DEMO FAILED")
-        return 1
-    print("DEMO PASSED")
-    if args.serve:
+    passed = run_requests(base)
+    if passed and args.serve:
         print(f"\nThe API stays up on {base}; Ctrl-C to stop.")
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
             pass
     server.shutdown()
-    return 0
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

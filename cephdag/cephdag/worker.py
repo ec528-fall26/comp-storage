@@ -435,16 +435,29 @@ def main():
         "--functions", nargs="*", default=[], help="extra modules that register functions"
     )
     parser.add_argument(
-        "--interface", default="eth0", help="network interface whose byte counters are reported"
+        "--interface",
+        default="eth0",
+        help="network interface whose byte counters are reported; none reports zeros, for "
+        "workers that share one host's interface",
     )
     args = parser.parse_args()
     import_modules(args.functions)
     cluster = Cluster.load(args.cluster)
+    if args.interface == "none":
+
+        def counters():
+            return {"tx": 0, "rx": 0}
+
+    else:
+
+        def counters():
+            return interface_counters(args.interface)
+
     worker = DurableWorker(
         args.node,
         RadosStore(cluster),
         cluster.pools,
-        counters=lambda: interface_counters(args.interface),
+        counters=counters,
         journal_pool=cluster.journal_pool(args.node),
     )
     serve(worker, *cluster.nodes[args.node].address)
