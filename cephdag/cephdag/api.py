@@ -325,8 +325,9 @@ class Service:
         build = time.perf_counter()
         graph, wave = self._graph(client, request)
         build_seconds = time.perf_counter() - build
-        # Fail fast, before any task runs, on a policy that cannot run on this cluster.
+        # Fail fast, before any task runs, on a policy or a mode that cannot run now.
         make_policy(request["policy"])
+        check_workers(client, request["mode"])
         result = coordinator.run(
             graph,
             client.models,
@@ -398,6 +399,18 @@ class Service:
             temporary = path.with_suffix(".tmp")
             temporary.write_text(json.dumps(job, indent=1, sort_keys=True))
             os.replace(temporary, path)
+
+
+def check_workers(client, mode):
+    """Raise unless every worker of `mode` answers; the lab runs one mode at a time."""
+    for node in client.cluster.worker_nodes:
+        try:
+            client.transport.post(node, "state", {"keys": []})
+        except Exception as error:
+            raise RuntimeError(
+                f"worker {node} of mode {mode} ({client.cluster.nodes[node].worker}) does not "
+                f"answer: {error}. Is mode {mode} running? (infra/lab.py mode {mode})"
+            ) from None
 
 
 def public(job, brief=False):

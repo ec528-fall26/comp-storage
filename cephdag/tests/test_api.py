@@ -352,6 +352,18 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("worker 2 unreachable", failed["error"])
         self.assertEqual(self.run_job({"keywords": ["cup"]})["episodes_kept"], 3)
 
+    def test_a_mode_whose_workers_do_not_answer_fails_before_any_task(self):
+        def unreachable(node, path, payload):
+            raise OSError("connection refused")
+
+        with mock.patch.object(self.disagg.transport, "post", side_effect=unreachable):
+            failed = wait(
+                self.service, self.service.submit({"keywords": ["cup"], "mode": "disagg"})["job_id"]
+            )
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("Is mode disagg running?", failed["error"])
+        self.assertNotIn("run_id", failed)
+
     def test_delete_removes_a_finished_jobs_outputs_once(self):
         job = self.run_job({"keywords": ["cup"]})
         removed = self.service.delete(job["job_id"])
@@ -533,3 +545,35 @@ class LocalDemoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StragglerTests(unittest.TestCase):
+    def test_rows_medians_and_the_table(self):
+        from experiments import straggler
+
+        status = {
+            "job_id": "prep-0123456789ab",
+            "wall_seconds": 2.0,
+            "planning_seconds": 0.01,
+            "moved_bytes": 3e6,
+            "local_read_fraction": 0.9,
+            "outputs_digest": "d",
+            "nodes": {"0": {"tasks": 3}, "1": {"tasks": 5}},
+        }
+        rows = [
+            straggler.row(speed, speed, "heft", repeat, {**status, "wall_seconds": wall}, 0)
+            for speed, repeat, wall in ((1.0, 0, 1.0), (1.0, 1, 3.0), (1.0, 2, 2.0), (0.5, 0, 4.0))
+        ]
+        self.assertEqual((rows[0]["tasks"], rows[0]["tasks_on_slow_node"]), (8, 3))
+        self.assertEqual(straggler.median(rows, "heft", 1.0, "wall_seconds"), 2.0)
+        self.assertIsNone(straggler.median(rows, "heft", 0.25, "wall_seconds"))
+        table = straggler.summary_table(rows, [1.0, 0.5, 0.25], ["heft", "fifo-hash"])
+        self.assertIn("| heft | 2.00 / 3.0 / 3 | 4.00 / 3.0 / 3 |  |", table)
+        self.assertIn("| fifo-hash |  |  |  |", table)
+
+    def test_throttle_specs(self):
+        from experiments import straggler
+
+        for bad in ("docker", "cgroup:", "vm:1"):
+            with self.assertRaises(ValueError):
+                straggler.make_throttle(bad, 1.0)

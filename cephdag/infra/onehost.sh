@@ -5,6 +5,7 @@
 #   sudo cephdag/infra/onehost.sh ingest    # DROID fixture copies into RADOS
 #   sudo cephdag/infra/onehost.sh api       # the API on 127.0.0.1:8000, in the background
 #   sudo cephdag/infra/onehost.sh demo      # the scripted requests against that API
+#   sudo cephdag/infra/onehost.sh straggler # slow node 0 and rerun one request per policy
 #   sudo cephdag/infra/onehost.sh down      # stop everything and delete DIR
 #
 # Ubuntu 24.04 packages (Ceph 19.2.3):
@@ -233,6 +234,22 @@ demo() {
   (cd "$CEPHDAG" && NO_PROXY='*' "$VENV/bin/python" -m experiments.local_demo --server "http://127.0.0.1:$PORT")
 }
 
+straggler() {
+  # Node 0 (its OSD and its worker) in a CPU cgroup at each speed, every policy, through the API.
+  need_root
+  venv
+  "$VENV/bin/python" -c 'import matplotlib' 2>/dev/null || "$VENV/bin/pip" install -q matplotlib
+  local osd worker
+  osd="$(pgrep -f "ceph-osd --conf $CONF -i 0 " | head -1)"
+  worker="$(pgrep -f "cephdag.worker --cluster $DIR/cluster-cs.json --node 0 " | head -1)"
+  [[ -n "$osd" && -n "$worker" ]] || die "node 0's OSD or worker is not running"
+  (cd "$CEPHDAG" && NO_PROXY='*' "$VENV/bin/python" -m experiments.straggler \
+    --server "http://127.0.0.1:$PORT" --throttle "cgroup:$osd,$worker" \
+    --base-cpus "${BASE_CPUS:-1}" --speeds "${SPEEDS:-1,0.5,0.25}" \
+    --policies "${POLICIES:-data-local,fifo-hash,heft,stealing,greedy-wait}" \
+    --repeats "${REPEATS:-3}" --output "$DIR/straggler" "$@")
+}
+
 down() {
   need_root
   pkill -f "cephdag.api --mode cs:$DIR/" 2>/dev/null || true
@@ -250,7 +267,8 @@ case "${1:-}" in
   ingest) shift; ingest "$@" ;;
   api) api ;;
   demo) demo ;;
+  straggler) shift; straggler "$@" ;;
   down) down ;;
   status) venv; ceph_ status; ceph_ df ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,21p' "$0"; exit 2 ;;
 esac
