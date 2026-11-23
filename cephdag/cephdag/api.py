@@ -153,7 +153,6 @@ class Service:
         self.jobs = {}
         self.lock = threading.Lock()
         self.queue = queue.Queue()
-        self.partitions = {}
         self.runner = threading.Thread(target=self._run_forever, daemon=True)
         self.runner.start()
 

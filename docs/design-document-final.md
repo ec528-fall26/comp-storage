@@ -230,7 +230,7 @@ sudo cephdag/infra/onehost.sh down     # stop everything, delete /var/tmp/cephda
 `up` gives every storage node its own OSD and a single-copy pool pinned to it by a CRUSH
 rule, as the lab does, and fails unless pool `node<i>` maps to OSD `i`. Workers are
 separate processes, each on its own loopback address. `demo` ends with the same table
-shape and `DEMO_PASSED`; our run (2026-11-23, 2 vCPU VM) is in
+shape and `DEMO PASSED`; our run (2026-11-23, 2 vCPU VM) is in
 [final/onehost-demo-output.txt](final/onehost-demo-output.txt). Every job record is kept
 in `/var/tmp/cephdag-onehost/jobs/`, with `"storage_backend": "ceph-rados"`.
 
