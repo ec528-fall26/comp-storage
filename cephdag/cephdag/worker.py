@@ -151,6 +151,16 @@ def fingerprint(value):
     ).hexdigest()
 
 
+def default_interface(routes="/proc/net/route"):
+    """The interface of the default route (destination 00000000), e.g. ens5 on a host
+    network; the first such line wins."""
+    for line in Path(routes).read_text().splitlines()[1:]:
+        fields = line.split()
+        if len(fields) > 1 and fields[1] == "00000000":
+            return fields[0]
+    raise RuntimeError(f"no default route in {routes}")
+
+
 def interface_counters(interface="eth0"):
     statistics = Path("/sys/class/net") / interface / "statistics"
     return {kind: int((statistics / f"{kind}_bytes").read_text()) for kind in ("tx", "rx")}
@@ -437,12 +447,14 @@ def main():
     parser.add_argument(
         "--interface",
         default="eth0",
-        help="network interface whose byte counters are reported; none reports zeros, for "
-        "workers that share one host's interface",
+        help="network interface whose byte counters are reported; auto takes the default "
+        "route's; none reports zeros, for workers that share one host's interface",
     )
     args = parser.parse_args()
     import_modules(args.functions)
     cluster = Cluster.load(args.cluster)
+    if args.interface == "auto":
+        args.interface = default_interface()
     if args.interface == "none":
 
         def counters():

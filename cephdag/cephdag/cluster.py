@@ -31,6 +31,8 @@ class Cluster:
     metadata_pool: str
     ceph_conf: str = "/etc/ceph/ceph.conf"
     namespace: str = "cephdag"
+    # The Ceph user to connect as, e.g. client.cephdag; None is librados' default, client.admin.
+    ceph_name: str = None
 
     def __post_init__(self):
         if not self.nodes:
@@ -99,6 +101,7 @@ class Cluster:
             data.get("metadata_pool", first_pool),
             data.get("ceph_conf", "/etc/ceph/ceph.conf"),
             data.get("namespace", "cephdag"),
+            data.get("ceph_name"),
         )
 
     @classmethod

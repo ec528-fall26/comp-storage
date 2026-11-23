@@ -26,7 +26,8 @@ python3 -m venv /tmp/cstore-final
 
 That runs the whole request path in one process (Python 3.9–3.13). On real Ceph on one
 Ubuntu machine: `sudo cephdag/infra/onehost.sh up`, `ingest`, `api`, `demo`. On the
-eight-node lab: `cephdag/infra/lab-api.sh`. Design, commands and results:
+eight-node lab: `cephdag/infra/lab-api.sh`. On Kubernetes with Rook: `cephdag/infra/rook.sh`.
+Design, commands and results:
 [part 3, the final system](docs/design-document-final.md).
 
 | Part | What it does | Design and reproduction |

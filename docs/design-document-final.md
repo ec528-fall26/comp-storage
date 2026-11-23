@@ -14,6 +14,7 @@ Shell commands start at the repository root unless a step says otherwise.
 | See the whole request path work | [Local demo](#1-local-demo-any-machine) | Python 3.9–3.13 | 2 min |
 | Run it on real Ceph | [One host](#2-real-ceph-on-one-linux-host) | Ubuntu 24.04, root | 5 min |
 | Run it on the eight-node lab | [Lab](#3-the-eight-node-lab) | The part 2 lab, set up and calibrated | 1 h+ |
+| Run it on a Rook cluster | [Rook](#4-a-rook-managed-ceph-cluster-kubernetes) | Kubernetes with Rook, e.g. the Demo 3 AWS cluster | est. 15 min |
 | Measure straggler nodes | [Experiment F3](#f3-a-straggler-node) | One host or the lab | 2 min / hours |
 | Run the tests | [Tests](#tests) | Python 3.9, Rust | 2 min |
 
@@ -33,7 +34,7 @@ effects of arithmetic intensity and straggler nodes.*
 | Straggler nodes | **Experiment built and piloted** on one host; the lab run is still to do | [F3](#f3-a-straggler-node) |
 | RLDS → LeRobot | The pipeline of part 2 (decode, resize, FFV1 video, frame statistics, Parquet), and Hugging Face's converter on CephFS from Demo 2 | parts 1, 2 |
 | Raw DROID → RLDS | **Not built** | [Limitations](#limitations) |
-| Kubernetes and Rook | **Not built** in this branch; the lab runs Ceph in Docker | [Limitations](#limitations) |
+| Kubernetes and Rook | **Built:** the system runs as Kubernetes workloads beside a Rook-managed Ceph. Every step was run against real Ceph through a stand-in for kubectl; **not yet run on a real Rook cluster** | [Rook](#4-a-rook-managed-ceph-cluster-kubernetes) |
 
 **What changed since Demo 3.** Demo 3 had two systems that did not talk to each other:
 the keyword-slice API on one storage node (part 1) and the scheduler on eight (part 2).
@@ -133,8 +134,12 @@ says which mode to start.
 | `cephdag/experiments/straggler.py` | experiment F3 |
 | `cephdag/experiments/onehost.py`, `cephdag/infra/onehost.sh` | real Ceph on one host |
 | `cephdag/infra/lab-api.sh` | the API on the eight-node lab |
+| `cephdag/infra/rook.sh`, `cephdag/experiments/rook.py` | the system as Kubernetes workloads on a Rook cluster |
+| `cephdag/tests/rook_emulation.py` | a stand-in for kubectl that runs `rook.sh` against the one-host Ceph |
+| `cephdag/cephdag/cluster.py`, `storage.py` | `ceph_name`: the Ceph user a cluster file connects as |
 | `cephdag/cephdag/worker.py` | `--interface none` for workers that share a host |
 | `cephdag/tests/test_api.py` | 27 tests: slice, graphs, API, HTTP, client, demo, straggler helpers |
+| `cephdag/tests/test_rook.py` | 17 tests: Rook configuration, manifests, pod commands, code archive |
 | `bin/cstore-client` | the client for both APIs |
 
 ## Design decisions
@@ -253,6 +258,57 @@ lab to `disagg`, runs the rest, and compares their output digests through
 `$DEMO_RESULTS/api/jobs/`. *Not yet run on the lab* (the lab host is Aakash's); the same
 commands ran on the one-host cluster.
 
+### 4. A Rook-managed Ceph cluster (Kubernetes)
+
+The system as Kubernetes workloads beside a Ceph cluster that Rook runs: for example the
+Demo 3 AWS cluster (`CEPH_BACKEND=rook STORAGE_NODES=3 infra/aws/up.sh`, then
+`infra/deploy.sh`: k3s, Rook v1.19.7, Ceph 19.2.3 with host networking, nodes labelled
+`cstore/role=storage` and `cstore/role=compute`). `rook.sh` needs only kubectl and
+`python3` where it runs, so copy this branch's `cephdag/` and `bin/` to the compute
+node and run it there:
+
+```bash
+# on your Mac, from a checkout of this branch, with the cluster up
+rsync -az --exclude .venv --exclude target -e "ssh -i <your key>" cephdag bin ubuntu@<compute node>:final/
+ssh -i <your key> ubuntu@<compute node>
+cd final/cephdag
+export KUBECTL="sudo k3s kubectl"
+infra/rook.sh up             # several minutes the first time: image pull, wheels
+infra/rook.sh ingest 2       # DROID shard 2 (649 MB) streamed from GCS, MD5 checked
+infra/rook.sh api
+infra/rook.sh client --keywords put,mug
+infra/rook.sh demo           # the eight requests, both modes; ends with DEMO PASSED
+infra/rook.sh down           # namespace, pools, CRUSH rules and key removed; Rook's own untouched
+```
+
+What `up` makes:
+
+| Object | What | Why |
+| --- | --- | --- |
+| pools `cephdag-n<i>` | one per storage node, CRUSH rule rooted at that node's host, failure domain osd, `REPLICAS` copies (default 1) | the scheduler's model: a pool's objects are on one node |
+| `client.cephdag` | `mon 'allow r'`, `osd 'allow rwx pool=cephdag-n0, ...'` | the pods never hold the admin key |
+| namespace `cephdag` | Secret `cephdag-ceph` (ceph.conf from Rook's mon endpoints, the key), ConfigMaps `cephdag-config` (cluster files, node map, served datasets) and `cephdag-code` (this checkout's code, 100 KB) | no image to build or push |
+| DaemonSet `cephdag-storage` | a worker on every storage node (mode `cs`), port 18080 | |
+| StatefulSet `cephdag-compute` | as many workers on the compute node (mode `disagg`), ports 18081… | the same number of workers, each with the same CPU and memory (`WORKER_CPUS=2`, `WORKER_MEMORY=4Gi`) |
+| Deployment `cephdag-api` | the API on the compute node, 127.0.0.1:18000 | both modes at once, no switching |
+
+Every pod runs the Ceph image the CephCluster runs (Python 3.9 with the rados bindings,
+already on the storage nodes), on the host network as Rook's daemons do. An init
+container unpacks the code and installs the lab's hash-locked wheels from PyPI, after
+fetching pip and checking it against the lock. The pools are made through Rook's
+toolbox with the same commands as `onehost.sh`; Rook leaves pools it did not create
+alone. `up` fails unless every pool maps to its own node's OSDs and every worker of both
+modes answers. Rerunning `up` after a code change replaces the code and restarts the pods.
+
+*How it was tested.* `tests/rook_emulation.py` stands in for kubectl: toolbox commands
+go to the one-host Ceph cluster (its CRUSH hosts play the storage nodes), objects are
+kept as JSON, and each pod becomes a process running exactly its container's command
+and environment from the manifests. With it, `up`, `ingest 217-219` (the fixture in
+place of GCS), `api`, `client`, `demo` (`DEMO PASSED`) and `down` all ran against Ceph
+19.2.3, with the workers and the API connected as `client.cephdag`. Rerunning `up` was
+idempotent. The wheel install ran separately on CPython 3.9 against PyPI. Not run:
+anything Kubernetes itself does.
+
 ### F1. The request path end to end
 
 *Claim:* any of the three requests, under any policy, in either mode, goes from the
@@ -325,8 +381,8 @@ cargo build --release --offline --manifest-path native/Cargo.toml
 .venv/bin/python -m unittest discover -s tests -t .
 ```
 
-Expect 290 tests, three skipped without the full DROID shard (part 2). The 27 new ones
-are in `tests/test_api.py`.
+Expect 307 tests, three skipped without the full DROID shard (part 2). The 44 new ones
+are in `tests/test_api.py` and `tests/test_rook.py`.
 
 ## Limitations
 
@@ -334,9 +390,11 @@ are in `tests/test_api.py`.
   F2 and the lab half of F3 have not run.
 * **Raw DROID → RLDS is not built.** The proposal named it as the second workload. Raw
   DROID is 8.7 TB of HDF5 trajectories and stereo video; this branch has no reader for it.
-* **No Kubernetes or Rook.** Ceph runs in Docker containers (lab) or as plain processes
-  (one host). A Rook deployment was written separately (Demo 3 patch 3) and never run;
-  it is not in this branch.
+* **Rook: not yet run on a real cluster.** `rook.sh` ran end to end against real Ceph
+  through `tests/rook_emulation.py`, which stands in for Kubernetes; scheduling, host
+  networking, ConfigMap projection and the init container's install inside Rook's Ceph
+  image have not run on Kubernetes. The Rook cluster itself comes from Demo 3 patch 3,
+  which is not in this branch.
 * **Inputs are placed once,** at ingest (a node pattern). The proposal's colocation of
   related inputs is not built; the policies place tasks and outputs only.
 * **Policies do not learn that a node is slow.** Their models are calibrated once on an

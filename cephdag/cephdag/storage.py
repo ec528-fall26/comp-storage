@@ -47,7 +47,7 @@ class RadosStore:
         self.pools = set(cluster.pools) - {None}
         self.namespace = cluster.namespace
         self.not_found = rados.ObjectNotFound
-        self.cluster = rados.Rados(conffile=cluster.ceph_conf)
+        self.cluster = rados.Rados(conffile=cluster.ceph_conf, name=cluster.ceph_name)
         self.cluster.conf_set("rados_osd_op_timeout", "120")
         self.cluster.conf_set("rados_mon_op_timeout", "30")
         self.cluster.connect()
