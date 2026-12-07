@@ -34,7 +34,7 @@ effects of arithmetic intensity and straggler nodes.*
 | Straggler nodes | **Experiment built and piloted** on one host; the lab run is still to do | [F3](#f3-a-straggler-node) |
 | RLDS → LeRobot | The pipeline of part 2 (decode, resize, FFV1 video, frame statistics, Parquet), and Hugging Face's converter on CephFS from Demo 2 | parts 1, 2 |
 | Raw DROID → RLDS | **Not built** | [Limitations](#limitations) |
-| Kubernetes and Rook | **Built:** the system runs as Kubernetes workloads beside a Rook-managed Ceph. Every step was run against real Ceph through a stand-in for kubectl; **not yet run on a real Rook cluster** | [Rook](#4-a-rook-managed-ceph-cluster-kubernetes) |
+| Kubernetes and Rook | **Built and run:** the system runs as Kubernetes workloads beside a Rook-managed Ceph. On AWS on 2026-12-07 (3 storage nodes, a compute node) the eight demo requests passed, with identical outputs in both modes; one run so far | [Rook](#4-a-rook-managed-ceph-cluster-kubernetes) |
 
 **What changed since Demo 3.** Demo 3 had two systems that did not talk to each other:
 the keyword-slice API on one storage node (part 1) and the scheduler on eight (part 2).
@@ -44,6 +44,11 @@ is placed by the same policies. The API that accepted only slices now accepts al
 kinds of request, and `bin/cstore-client` talks to either API.
 
 ## Architecture
+
+Six detailed diagrams of the system as it ran on Rook (what runs where, a request step by
+step, the DROID tasks, where the bytes go, bring-up, where the code runs) are in
+[final/diagrams.md](final/diagrams.md), with renders for slides in `figures/final-*.png`.
+The sketch below is the short version.
 
 ```mermaid
 flowchart LR
@@ -140,6 +145,7 @@ says which mode to start.
 | `cephdag/cephdag/worker.py` | `--interface none` for workers that share a host |
 | `cephdag/tests/test_api.py` | 27 tests: slice, graphs, API, HTTP, client, demo, straggler helpers |
 | `cephdag/tests/test_rook.py` | 17 tests: Rook configuration, manifests, pod commands, code archive |
+| `docs/final/diagrams.md`, `docs/figures/final-*.png` | six Mermaid diagrams of the system, with renders |
 | `bin/cstore-client` | the client for both APIs |
 
 ## Design decisions
@@ -306,8 +312,30 @@ kept as JSON, and each pod becomes a process running exactly its container's com
 and environment from the manifests. With it, `up`, `ingest 217-219` (the fixture in
 place of GCS), `api`, `client`, `demo` (`DEMO PASSED`) and `down` all ran against Ceph
 19.2.3, with the workers and the API connected as `client.cephdag`. Rerunning `up` was
-idempotent. The wheel install ran separately on CPython 3.9 against PyPI. Not run:
-anything Kubernetes itself does.
+idempotent. The wheel install ran separately on CPython 3.9 against PyPI.
+
+*First run on Rook* (2026-12-07, AWS us-east-1, 4 × m6i.2xlarge, Ceph 19.2.3 under Rook
+v1.19.7 on k3s). `up` made the pools on the right nodes and started all six workers; `ingest 2`
+wrote shard 2 as 21 partitions (648.7 MB in 9.8 s from GCS); the slice "put mug" kept 4 of 39
+episodes, as in Demo 3, moving 64.3 MB between nodes (the nodes' interface counters: 66.1
+MB); `demo` passed. One run per row:
+
+| request | mode | policy | wall s | planning ms | moved MB | local reads |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| slice "cup" (6 of 39 kept) | cs | data-local | 1.03 | 1.9 | 64.33 | 90% |
+| | disagg | fifo-hash | 1.56 | 1.0 | 746.92 | 0% |
+| preprocess, 128 × 128 | cs | data-local | 29.75 | 11.4 | 79.08 | 98% |
+| | cs | heft | 31.55 | 8.9 | 87.60 | 98% |
+| | disagg | fifo-hash | 35.73 | 4.9 | 5,456.64 | 0% |
+| | disagg | heft | 35.40 | 9.3 | 5,456.64 | 0% |
+| slice "cup", then preprocess | cs | heft | 9.64 | 8.9 | 62.13 | 95% |
+| | disagg | heft | 9.51 | 9.6 | 1,719.59 | 0% |
+
+Running beside the data moved 91% less for the slice, 98% less for preprocessing and 96% less
+for both, and preprocessing ran 12–16% faster. Each kind of request gave one output digest
+across modes and policies, and every run was verified. In disagg the frames (2.2 × the input)
+are written to a storage node and read back twice, so traffic reaches 8.4 × the input; see
+[diagram 4](final/diagrams.md#4-where-the-bytes-go-preprocessing-shard-2-in-both-modes).
 
 ### F1. The request path end to end
 
@@ -390,11 +418,9 @@ are in `tests/test_api.py` and `tests/test_rook.py`.
   F2 and the lab half of F3 have not run.
 * **Raw DROID → RLDS is not built.** The proposal named it as the second workload. Raw
   DROID is 8.7 TB of HDF5 trajectories and stereo video; this branch has no reader for it.
-* **Rook: not yet run on a real cluster.** `rook.sh` ran end to end against real Ceph
-  through `tests/rook_emulation.py`, which stands in for Kubernetes; scheduling, host
-  networking, ConfigMap projection and the init container's install inside Rook's Ceph
-  image have not run on Kubernetes. The Rook cluster itself comes from Demo 3 patch 3,
-  which is not in this branch.
+* **Rook: one run so far.** The numbers above are single runs; repeats are needed before
+  quoting time differences. The Rook cluster itself comes from Demo 3 patch 3 (`up.sh`,
+  `deploy.sh`), which is not in this branch.
 * **Inputs are placed once,** at ingest (a node pattern). The proposal's colocation of
   related inputs is not built; the policies place tasks and outputs only.
 * **Policies do not learn that a node is slow.** Their models are calibrated once on an
