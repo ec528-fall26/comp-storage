@@ -168,11 +168,15 @@ up() {
     --dry-run=client -o json | k apply -f - >/dev/null
   config_map "$tmp"
   kn create configmap cephdag-code --from-file="$tmp/code.tgz" --dry-run=client -o json | k apply -f - >/dev/null
+  local -a running=()
+  kn get daemonset cephdag-storage >/dev/null 2>&1 && running+=(daemonset/cephdag-storage)
+  kn get statefulset cephdag-compute >/dev/null 2>&1 && running+=(statefulset/cephdag-compute)
   rookpy manifests --image "$image" --storage-count "${#nodes[@]}" --only storage,compute \
     --storage-selector "$STORAGE_SELECTOR" --compute-selector "$COMPUTE_SELECTOR" \
     --worker-cpus "$WORKER_CPUS" --worker-memory "$WORKER_MEMORY" | k apply -f -
-  # New code or configuration: restart the pods so they load it.
-  kn rollout restart daemonset/cephdag-storage statefulset/cephdag-compute >/dev/null
+  # Workers that were already running restart to load the new code and configuration;
+  # new ones start with it (restarting them too would install the wheels twice).
+  if ((${#running[@]})); then kn rollout restart "${running[@]}" >/dev/null; fi
   say "waiting for the workers (the first start installs the wheels: a few minutes)"
   kn rollout status daemonset/cephdag-storage --timeout=20m
   kn rollout status statefulset/cephdag-compute --timeout=20m
@@ -234,14 +238,15 @@ print(','.join(dict.fromkeys(names)))" "$current" "$names")"
 
 api() {
   check_cluster
-  local image count
+  local image count existed=""
   image="$(ceph_image)"
   count="$(kn get configmap cephdag-config -o jsonpath='{.data.nodes\.json}' | json 'len(d)')"
   [[ -n "$(kn get configmap cephdag-config -o jsonpath='{.data.datasets\.txt}')" ]] \
     || die "no datasets yet: infra/rook.sh ingest SHARDS"
+  kn get deployment cephdag-api >/dev/null 2>&1 && existed=1
   rookpy manifests --image "$image" --storage-count "$count" --only api \
     --compute-selector "$COMPUTE_SELECTOR" | k apply -f - >/dev/null
-  kn rollout restart deployment/cephdag-api >/dev/null
+  if [[ -n "$existed" ]]; then kn rollout restart deployment/cephdag-api >/dev/null; fi
   kn rollout status deployment/cephdag-api --timeout=20m
   for _ in $(seq 60); do
     if kn exec deployment/cephdag-api -- python3 -c "import urllib.request; urllib.request.urlopen('$API/health', timeout=5)" 2>/dev/null; then

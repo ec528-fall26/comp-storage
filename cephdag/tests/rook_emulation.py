@@ -190,6 +190,10 @@ def apply(store):
         old = store.get(name)
         store[name] = obj
         if obj["kind"] in ("DaemonSet", "StatefulSet", "Deployment", "Job"):
+            if old and old["kind"] != "Job" and old.get("spec") == obj.get("spec"):
+                obj["pods"] = old["pods"]  # as in Kubernetes: same pod template, pods keep running
+                print(f"{obj['kind'].lower()}/{obj['metadata']['name']} unchanged")
+                continue
             if old:
                 stop(old)
             extra = ["--source-dir", str(STATE / "shards")] if obj["kind"] == "Job" else ()
@@ -266,8 +270,15 @@ def main(argv):
     if verb == "apply":
         apply(store)
         return 0
-    if verb == "get" and args[1] in ("configmap", "deployment", "job"):
-        kind = {"configmap": "ConfigMap", "deployment": "Deployment", "job": "Job"}[args[1]]
+    kinds = {
+        "configmap": "ConfigMap",
+        "deployment": "Deployment",
+        "job": "Job",
+        "daemonset": "DaemonSet",
+        "statefulset": "StatefulSet",
+    }
+    if verb == "get" and args[1] in kinds:
+        kind = kinds[args[1]]
         obj = store.get(key(kind, args[2]))
         if obj is None:
             print(
