@@ -145,6 +145,8 @@ says which mode to start.
 | `cephdag/cephdag/worker.py` | `--interface none` for workers that share a host |
 | `cephdag/tests/test_api.py` | 27 tests: slice, graphs, API, HTTP, client, demo, straggler helpers |
 | `cephdag/tests/test_rook.py` | 17 tests: Rook configuration, manifests, pod commands, code archive |
+| `cephdag/experiments/scale_slice.py` | slices every served dataset in batches, in both modes, and totals the results (the terabyte run) |
+| `cephdag/tests/test_scale_slice.py` | 2 tests: that driver against the in-process cluster |
 | `docs/final/diagrams.md`, `docs/figures/final-*.png` | six Mermaid diagrams of the system, with renders |
 | `bin/cstore-client` | the client for both APIs |
 
@@ -305,6 +307,28 @@ fetching pip and checking it against the lock. The pools are made through Rook's
 toolbox with the same commands as `onehost.sh`; Rook leaves pools it did not create
 alone. `up` fails unless every pool maps to its own node's OSDs and every worker of both
 modes answers. Rerunning `up` after a code change replaces the code and restarts the pods.
+
+*A terabyte.* The disks `up.sh` gives a Rook cluster hold about 180 GB (three 20 GB disks
+per storage node); `RAW_DISK_GB=250` gives 2.25 TB. `ingest` runs one Job per shard range,
+all at once, so several ranges stream from GCS in parallel (one stream reached 66 MB/s).
+`experiments/scale_slice.py` (standard library only) runs on the compute node against
+the API. It slices every served dataset in batches (50 datasets per job) in both modes,
+with the modes taking turns to go first. It saves each job's record as a JSON line, so a
+stopped run resumes, and removes each job's outputs once the record is saved. At the end
+it prints the totals per mode and whether each batch gave the same outputs in both modes.
+
+```bash
+# on your Mac: CEPH_BACKEND=rook STORAGE_NODES=3 RAW_DISK_GB=250 infra/aws/up.sh, infra/deploy.sh
+# on the compute node, inside tmux:
+infra/rook.sh up
+PLACEMENT=0,1,2 infra/rook.sh ingest 0-209 210-419 420-629 630-839 840-1049 1050-1259
+infra/rook.sh status         # the three pools' STORED add up to the input
+infra/rook.sh api
+python3 experiments/scale_slice.py --keywords put,mug --out ~/scale-slice.jsonl
+```
+
+`PLACEMENT=0,1,2` spreads the partitions evenly over the storage nodes, which keeps the
+disks balanced; by default half of them go to node 0, as in the local demo.
 
 *How it was tested.* `tests/rook_emulation.py` stands in for kubectl: toolbox commands
 go to the one-host Ceph cluster (its CRUSH hosts play the storage nodes), objects are

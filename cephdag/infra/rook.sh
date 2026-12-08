@@ -6,6 +6,7 @@
 #
 #   infra/rook.sh up               pools, Ceph user, config and code; workers of both modes
 #   infra/rook.sh ingest 550-552   stream DROID shards from GCS into the pools (Job)
+#   infra/rook.sh ingest 0-199 200-399   one Job per range, all at once
 #   infra/rook.sh api              (re)start the API with every ingested dataset
 #   infra/rook.sh demo             the scripted requests, both modes, in the API pod
 #   infra/rook.sh client ARGS...   bin/cstore-client in the API pod, e.g. --keywords put,mug
@@ -200,40 +201,75 @@ for mode in ("cs", "disagg"):
 }
 
 ingest() {
-  [[ $# -gt 0 ]] || die "name the shards, e.g. infra/rook.sh ingest 550-552"
+  [[ $# -gt 0 ]] || die "name the shards, e.g. infra/rook.sh ingest 550-552 (several ranges run at once)"
   check_cluster
-  local image count placement shards name names current
+  local image count placement shards name stamp current started
+  local -a jobs=() pending=() still=() failed=()
+  python3 - "$@" <<'EOF' || die "shard ranges must look like 2 or 0-199 and must not overlap"
+import sys
+seen = set()
+for text in sys.argv[1:]:
+    first, _, last = text.partition("-")
+    shards = set(range(int(first), int(last or first) + 1))
+    if not shards or seen & shards:
+        sys.exit(1)
+    seen |= shards
+EOF
   image="$(ceph_image)"
   count="$(kn get configmap cephdag-config -o jsonpath='{.data.nodes\.json}' | json 'len(d)')" \
     || die "run infra/rook.sh up first"
   placement="${PLACEMENT:-$(rookpy placement "$count")}"
+  stamp="$(date +%s)"
   for shards in "$@"; do
-    name="cephdag-ingest-$(date +%s)"
+    name="cephdag-ingest-$stamp-${#jobs[@]}"
     say "ingest shards $shards (placement $placement) as job $name"
     rookpy ingest-job --image "$image" --name "$name" --shards "$shards" --placement "$placement" \
       --resolution "$RESOLUTION" --compute-selector "$COMPUTE_SELECTOR" | k apply -f - >/dev/null
-    # The pod installs the wheels first (a few minutes), then streams the shards.
+    jobs+=("$name")
+  done
+  # Each pod installs the wheels first (a few minutes), then streams its shards.
+  if [[ ${#jobs[@]} -eq 1 ]]; then
     kn wait --for=condition=ready pod -l job-name="$name" --timeout=20m >/dev/null 2>&1 || true
     kn logs -f "job/$name" || true
-    for _ in $(seq 4320); do
-      [[ "$(kn get job "$name" -o jsonpath='{.status.succeeded}')" == 1 ]] && break
-      [[ -z "$(kn get job "$name" -o jsonpath='{.status.failed}')" ]] \
-        || die "job $name failed; kubectl -n $NAMESPACE logs job/$name"
-      sleep 5
+  else
+    say "${#jobs[@]} jobs run at once; to watch one: ${KUBE[*]} -n $NAMESPACE logs -f job/${jobs[0]}"
+  fi
+  started=$SECONDS
+  pending=("${jobs[@]}")
+  while ((${#pending[@]})); do
+    still=()
+    for name in "${pending[@]}"; do
+      if [[ "$(kn get job "$name" -o jsonpath='{.status.succeeded}')" == 1 ]]; then
+        continue
+      elif [[ -n "$(kn get job "$name" -o jsonpath='{.status.failed}')" ]]; then
+        failed+=("$name")
+      else
+        still+=("$name")
+      fi
     done
-    [[ "$(kn get job "$name" -o jsonpath='{.status.succeeded}')" == 1 ]] || die "job $name did not finish"
-    names="$(python3 -c "
-import sys
-first, _, last = sys.argv[1].partition('-')
-print(','.join(f'droid-$RESOLUTION-{s:05d}' for s in range(int(first), int(last or first) + 1)))" "$shards")"
-    current="$(kn get configmap cephdag-config -o jsonpath='{.data.datasets\.txt}')"
-    current="$(python3 -c "
-import sys
-names = [n for n in (sys.argv[1] + ',' + sys.argv[2]).replace('\n', '').split(',') if n]
-print(','.join(dict.fromkeys(names)))" "$current" "$names")"
-    kn patch configmap cephdag-config --type merge -p "{\"data\": {\"datasets.txt\": \"$current\"}}" >/dev/null
+    if ((${#jobs[@]} > 1 && ${#still[@]} < ${#pending[@]})); then
+      say "$((${#jobs[@]} - ${#still[@]})) of ${#jobs[@]} jobs finished after $(((SECONDS - started) / 60)) min"
+    fi
+    pending=("${still[@]}")
+    ((${#pending[@]})) || break
+    ((SECONDS - started < 6 * 3600)) || die "still running after 6 hours: ${pending[*]}"
+    sleep 5
   done
-  say "served datasets: $current; next: infra/rook.sh api"
+  ((${#failed[@]} == 0)) || die "failed: ${failed[*]} (${KUBE[*]} -n $NAMESPACE logs job/${failed[0]});" \
+    "run the same ingest again: shards already stored are skipped"
+  current="$(kn get configmap cephdag-config -o jsonpath='{.data.datasets\.txt}')"
+  current="$(python3 - "$RESOLUTION" "$current" "$@" <<'EOF'
+import sys
+resolution, current, ranges = sys.argv[1], sys.argv[2], sys.argv[3:]
+names = [name for name in current.replace("\n", "").split(",") if name]
+for text in ranges:
+    first, _, last = text.partition("-")
+    names += [f"droid-{resolution}-{s:05d}" for s in range(int(first), int(last or first) + 1)]
+print(",".join(dict.fromkeys(names)))
+EOF
+)"
+  kn patch configmap cephdag-config --type merge -p "{\"data\": {\"datasets.txt\": \"$current\"}}" >/dev/null
+  say "$(awk -F, '{print NF}' <<< "$current") datasets served after the next api; next: infra/rook.sh api"
 }
 
 api() {
