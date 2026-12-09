@@ -34,7 +34,7 @@ effects of arithmetic intensity and straggler nodes.*
 | Straggler nodes | **Experiment built and piloted** on one host; the lab run is still to do | [F3](#f3-a-straggler-node) |
 | RLDS → LeRobot | The pipeline of part 2 (decode, resize, FFV1 video, frame statistics, Parquet), and Hugging Face's converter on CephFS from Demo 2 | parts 1, 2 |
 | Raw DROID → RLDS | **Not built** | [Limitations](#limitations) |
-| Kubernetes and Rook | **Built and run:** the system runs as Kubernetes workloads beside a Rook-managed Ceph. On AWS on 2026-12-07 (3 storage nodes, a compute node) the eight demo requests passed, with identical outputs in both modes; one run so far | [Rook](#4-a-rook-managed-ceph-cluster-kubernetes) |
+| Kubernetes and Rook | **Built and run:** the system runs as Kubernetes workloads beside a Rook-managed Ceph. On AWS on 2026-12-07 (3 storage nodes, a compute node) the eight demo requests passed, with identical outputs in both modes. On 2026-12-08 a slice of 1.14 TB in both modes moved 114× less data beside the storage and took 26% less time |  [Rook](#4-a-rook-managed-ceph-cluster-kubernetes) |
 
 **What changed since Demo 3.** Demo 3 had two systems that did not talk to each other:
 the keyword-slice API on one storage node (part 1) and the scheduler on eight (part 2).
@@ -147,6 +147,7 @@ says which mode to start.
 | `cephdag/tests/test_rook.py` | 17 tests: Rook configuration, manifests, pod commands, code archive |
 | `cephdag/experiments/scale_slice.py` | slices every served dataset in batches, in both modes, and totals the results (the terabyte run) |
 | `cephdag/tests/test_scale_slice.py` | 2 tests: that driver against the in-process cluster |
+| `docs/final/terabyte/` | the terabyte run's job records and log |
 | `docs/final/diagrams.md`, `docs/figures/final-*.png` | six Mermaid diagrams of the system, with renders |
 | `bin/cstore-client` | the client for both APIs |
 
@@ -330,6 +331,39 @@ python3 experiments/scale_slice.py --keywords put,mug --out ~/scale-slice.jsonl
 `PLACEMENT=0,1,2` spreads the partitions evenly over the storage nodes, which keeps the
 disks balanced; by default half of them go to node 0, as in the local demo.
 
+*The terabyte run* (2026-12-08; the cluster of 12/07 rebuilt with 250 GB disks). Ingest
+stored shards 0–1259, 1.14 TB in 58,733 episodes; the last 1,050 shards took 44 minutes as
+seven jobs at once, each streaming about 40 MB/s from GCS. `scale_slice.py --keywords
+put,mug` then sliced everything in 26 batches per mode (25 of 50 shards, one of 10):
+
+| mode | policy | input | episodes kept | outputs | moved between machines | job time | GB/s | local reads |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cs | data-local | 1,142.8 GB | 1,972 of 58,733 | 31.0 GB | 10.3 GB (0.9% of the input) | 24.2 min | 0.79 | 99% |
+| disagg | fifo-hash | 1,142.8 GB | 1,972 of 58,733 | 31.0 GB | 1,173.9 GB (103%) | 32.9 min | 0.58 | 0% |
+
+![Data moved and job time per batch in both modes](figures/final-7-terabyte.png)
+
+Beside the data, the slice moved 114 times less: only the 1% of reads the scheduler sent
+to another node, since every output stayed on the node that made it. Disaggregated, the
+whole input crossed the network to the compute node and the outputs crossed back. Running
+beside the data also took 26% less time, and the gap held in every batch: disagg took
+1.30–1.41 times as long (median 1.35) over the 26 pairs, so unlike the single shard of
+12/07 this time difference is not one run's noise. The outputs were identical in all 26
+batches. Planning took about 0.2 s for a job of some 1,450 tasks (data-local) and
+0.07 s (fifo-hash).
+
+How to read it:
+* Each batch ran once per mode, the modes taking turns to go first. A batch (about 45 GB,
+  15 GB per storage node) is far larger than what the OSDs cache.
+* The interface counters cover only the machines a mode's workers run on. In cs the storage
+  nodes sent 11.8 GB against the 10.3 GB computed. In disagg the counter is the compute
+  node's alone: it sent 1.08 times the outputs it wrote, and the 1.14 TB it received is not
+  in it.
+* The script first ran while only shards 0–209 were served (17:26–17:38, while one ingest
+  stream was still writing; those batches' times match the rest). Its last batch, shards
+  200–209, repeats data of the full run and is left out of the totals; the records of all
+  54 jobs are in `final/terabyte/scale-slice.jsonl`.
+
 *How it was tested.* `tests/rook_emulation.py` stands in for kubectl: toolbox commands
 go to the one-host Ceph cluster (its CRUSH hosts play the storage nodes), objects are
 kept as JSON, and each pod becomes a process running exactly its container's command
@@ -442,8 +476,8 @@ are in `tests/test_api.py` and `tests/test_rook.py`.
   F2 and the lab half of F3 have not run.
 * **Raw DROID → RLDS is not built.** The proposal named it as the second workload. Raw
   DROID is 8.7 TB of HDF5 trajectories and stereo video; this branch has no reader for it.
-* **Rook: one run so far.** The numbers above are single runs; repeats are needed before
-  quoting time differences. The Rook cluster itself comes from Demo 3 patch 3 (`up.sh`,
+* **Rook: few repeats.** The request rows of 12/07 are single runs; only the terabyte
+  slice repeats (26 batches), and only for the slice. The Rook cluster itself comes from Demo 3 patch 3 (`up.sh`,
   `deploy.sh`), which is not in this branch.
 * **Inputs are placed once,** at ingest (a node pattern). The proposal's colocation of
   related inputs is not built; the policies place tasks and outputs only.
