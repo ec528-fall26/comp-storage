@@ -1,0 +1,52 @@
+1260 datasets in 26 batches of up to 50; modes cs (data-local), disagg (fifo-hash); records in /home/ubuntu/scale-slice.jsonl
+batch 5/26 cs          43.0 GB in    55.8 s, moved      0.31 GB, kept 79/2277 episodes
+batch 5/26 disagg      43.0 GB in    75.1 s, moved     44.04 GB, kept 79/2277 episodes
+batch 6/26 disagg      47.1 GB in    82.1 s, moved     48.39 GB, kept 73/2365 episodes
+batch 6/26 cs          47.1 GB in    61.2 s, moved      0.23 GB, kept 73/2365 episodes
+batch 7/26 cs          44.7 GB in    57.7 s, moved      0.43 GB, kept 70/2249 episodes
+batch 7/26 disagg      44.7 GB in    77.3 s, moved     45.69 GB, kept 70/2249 episodes
+batch 8/26 disagg      46.5 GB in    80.9 s, moved     47.83 GB, kept 88/2354 episodes
+batch 8/26 cs          46.5 GB in    58.8 s, moved      0.30 GB, kept 88/2354 episodes
+batch 9/26 cs          44.1 GB in    56.6 s, moved      0.25 GB, kept 77/2244 episodes
+batch 9/26 disagg      44.1 GB in    76.3 s, moved     45.27 GB, kept 77/2244 episodes
+batch 10/26 disagg      44.8 GB in    77.2 s, moved     46.31 GB, kept 98/2340 episodes
+batch 10/26 cs          44.8 GB in    56.7 s, moved      0.35 GB, kept 98/2340 episodes
+batch 11/26 cs          42.4 GB in    53.7 s, moved      0.60 GB, kept 68/2262 episodes
+batch 11/26 disagg      42.4 GB in    72.6 s, moved     43.46 GB, kept 68/2262 episodes
+batch 12/26 disagg      43.7 GB in    76.3 s, moved     44.90 GB, kept 80/2284 episodes
+batch 12/26 cs          43.7 GB in    55.3 s, moved      0.56 GB, kept 80/2284 episodes
+batch 13/26 cs          45.9 GB in    58.5 s, moved      0.53 GB, kept 73/2292 episodes
+batch 13/26 disagg      45.9 GB in    79.1 s, moved     47.08 GB, kept 73/2292 episodes
+batch 14/26 disagg      45.1 GB in    78.5 s, moved     46.02 GB, kept 63/2329 episodes
+batch 14/26 cs          45.1 GB in    57.4 s, moved      0.39 GB, kept 63/2329 episodes
+batch 15/26 cs          43.7 GB in    57.1 s, moved      0.45 GB, kept 81/2269 episodes
+batch 15/26 disagg      43.7 GB in    76.0 s, moved     45.13 GB, kept 81/2269 episodes
+batch 16/26 disagg      44.2 GB in    76.7 s, moved     45.71 GB, kept 80/2325 episodes
+batch 16/26 cs          44.2 GB in    55.1 s, moved      0.67 GB, kept 80/2325 episodes
+batch 17/26 cs          47.2 GB in    61.8 s, moved      0.40 GB, kept 71/2382 episodes
+batch 17/26 disagg      47.2 GB in    80.5 s, moved     48.32 GB, kept 71/2382 episodes
+batch 18/26 disagg      44.5 GB in    76.9 s, moved     45.73 GB, kept 84/2290 episodes
+batch 18/26 cs          44.5 GB in    55.0 s, moved      0.30 GB, kept 84/2290 episodes
+batch 19/26 cs          46.6 GB in    58.7 s, moved      0.08 GB, kept 89/2425 episodes
+batch 19/26 disagg      46.6 GB in    79.2 s, moved     47.88 GB, kept 89/2425 episodes
+batch 20/26 disagg      46.7 GB in    80.0 s, moved     47.90 GB, kept 85/2384 episodes
+batch 20/26 cs          46.7 GB in    58.8 s, moved      0.24 GB, kept 85/2384 episodes
+batch 21/26 cs          47.3 GB in    60.8 s, moved      0.34 GB, kept 70/2381 episodes
+batch 21/26 disagg      47.3 GB in    80.8 s, moved     48.38 GB, kept 70/2381 episodes
+batch 22/26 disagg      45.4 GB in    78.7 s, moved     46.72 GB, kept 80/2342 episodes
+batch 22/26 cs          45.4 GB in    57.0 s, moved      0.81 GB, kept 80/2342 episodes
+batch 23/26 cs          45.3 GB in    57.0 s, moved      0.45 GB, kept 86/2311 episodes
+batch 23/26 disagg      45.3 GB in    77.1 s, moved     46.64 GB, kept 86/2311 episodes
+batch 24/26 disagg      45.1 GB in    76.7 s, moved     46.27 GB, kept 79/2379 episodes
+batch 24/26 cs          45.1 GB in    57.1 s, moved      0.39 GB, kept 79/2379 episodes
+batch 25/26 cs          46.4 GB in    59.7 s, moved      0.58 GB, kept 67/2401 episodes
+batch 25/26 disagg      46.4 GB in    80.5 s, moved     47.50 GB, kept 67/2401 episodes
+batch 26/26 disagg       9.6 GB in    16.6 s, moved      9.84 GB, kept 15/486 episodes
+batch 26/26 cs           9.6 GB in    12.2 s, moved      0.08 GB, kept 15/486 episodes
+
+mode    policy      jobs  input GB          kept  moved GB  NIC tx GB  wall s  GB/s  local reads
+cs      data-local    27   1,151.8  1,987/59,201     10.45      11.94   1,465  0.79          99%
+disagg  fifo-hash     27   1,151.8  1,987/59,201  1,183.10      46.02   1,991  0.58           0%
+
+outputs identical in every mode: 27 of 27 batches
+summary: /home/ubuntu/scale-slice-summary.json
