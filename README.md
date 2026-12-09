@@ -40,7 +40,7 @@ Design, commands and results:
 ## Start here
 
 ```bash
-git clone --branch final https://github.com/ec528-fall26/comp-storage.git
+git clone --branch final-demo https://github.com/ec528-fall26/comp-storage.git
 cd comp-storage
 ```
 
